@@ -4,12 +4,13 @@ import process from 'node:process';
 import open from 'open';
 import clipboardy from 'clipboardy';
 import matter from 'gray-matter';
-import { checkbox, input, select } from '@inquirer/prompts';
+import { checkbox, confirm, input, select } from '@inquirer/prompts';
 import { Page } from 'playwright-core';
 import { parsePost } from './parser.js';
 import { printReport, publishToAccounts, selectAccounts } from './runner.js';
 import { downloadPostMedia, fetchNewPosts, getLatestPostId, SourcePost } from './sources/telegramWeb.js';
 import { askGemini, openGeminiChat, readLastAnswer, readUserMessages } from './translators/gemini.js';
+import { burnSubtitles, translateVideoSubtitles } from './translators/video.js';
 import { disconnectChrome } from './browser.js';
 import { disconnectTelegram } from './sources/telegramApi.js';
 import { readStore, writeStore } from './store.js';
@@ -243,6 +244,36 @@ async function reviewInGemini(post: SourcePost, relay: RelayConfig): Promise<str
     }
 }
 
+const isVideo = (file: string) => /\.(mp4|mov|webm|mkv)$/i.test(file);
+
+/**
+ * In watch mode there is no prompt: subtitles are added to every video.
+ */
+async function wantRussianSubtitles(): Promise<boolean> {
+    if (WATCH) return true;
+    return confirm({ message: '🎬 Добавить русские субтитры в видео (Gemini → HandBrake)?', default: true });
+}
+
+/**
+ * Gemini transcribes and translates the video into .srt, HandBrakeCLI burns it in.
+ * Returns the path of the subtitled video (<name>_ru.mp4). On failure the original video is kept.
+ */
+async function addRussianSubtitles(video: string, relay: RelayConfig): Promise<string> {
+    const output = video.replace(/\.[^./\\]+$/, '_ru.mp4');
+    try {
+        console.log('🎬 Gemini делает русские субтитры (новый чат)...');
+        const srt = await translateVideoSubtitles(video, relay.geminiUrl || DEFAULT_GEMINI_URL);
+        console.log(`📝 Субтитры: ${srt}`);
+        console.log('🎞  HandBrakeCLI вжигает субтитры...');
+        await burnSubtitles(video, srt, output);
+        console.log(`✅ Видео с субтитрами: ${output}`);
+        return output;
+    } catch (error: any) {
+        console.warn(`⚠️ Субтитры не добавлены (${error.message.split('\n')[0]}). Публикуем видео без субтитров.`);
+        return video;
+    }
+}
+
 async function chooseMedia(files: string[]): Promise<string | undefined> {
     if (files.length <= 1) return files[0];
 
@@ -320,7 +351,10 @@ async function processPost(post: SourcePost, relay: RelayConfig, accounts: Accou
     downloadLog.forEach((m) => console.log(m));
     if (files.length) console.log(`📥 Media saved: ${files.join(', ')}`);
 
-    const media = await chooseMedia(files);
+    const chosen = await chooseMedia(files);
+    const media = chosen && isVideo(chosen) && await wantRussianSubtitles()
+        ? await addRussianSubtitles(chosen, relay)
+        : chosen;
     const draftPath = writeDraft(post, text, media);
     console.log(`📝 Draft saved: ${draftPath}`);
 

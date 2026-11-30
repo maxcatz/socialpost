@@ -71,6 +71,45 @@ export async function askGemini(page: Page, request: string): Promise<string> {
     return waitForAnswer(page, { responsesBefore, request });
 }
 
+const UPLOAD_BUTTON = /Open upload file menu|Открыть меню загрузки|Добавить файл|Upload/i;
+const UPLOAD_FILES_ITEM = /Upload files|Загрузить файлы|Загрузить файл/i;
+const UPLOAD_TIMEOUT = 15 * 60_000; // a video can take minutes to upload and process
+// Gemini needs several minutes to watch a 2-3 minute video and write the .srt
+const VIDEO_ANSWER_TIMEOUT = 20 * 60_000;
+
+/**
+ * Attaches a file (e.g. a video) to a new message, sends the request and returns the answer.
+ * Gemini answers only after the file is processed, so the send button is awaited before sending.
+ */
+export async function askGeminiWithFile(page: Page, request: string, filePath: string): Promise<string> {
+    const responsesBefore = await page.locator(RESPONSE).count();
+
+    const hiddenInput = page.locator('input[type="file"]').first();
+    if (await hiddenInput.count()) {
+        await hiddenInput.setInputFiles(filePath);
+    } else {
+        // The file input appears only after the upload menu is opened
+        await page.getByRole('button', { name: UPLOAD_BUTTON }).first().click();
+        const chooser = page.waitForEvent('filechooser', { timeout: 15_000 });
+        await page.getByRole('menuitem', { name: UPLOAD_FILES_ITEM }).first().click();
+        await (await chooser).setFiles(filePath);
+    }
+
+    const editor = page.locator(EDITOR).first();
+    await editor.click();
+    await page.keyboard.insertText(request);
+
+    const sendButton = page.getByRole('button', { name: SEND_BUTTON }).first();
+    const deadline = Date.now() + UPLOAD_TIMEOUT;
+    while (!(await sendButton.isEnabled().catch(() => false))) {
+        if (Date.now() > deadline) throw new Error('Gemini did not finish processing the file');
+        await page.waitForTimeout(2000);
+    }
+    await sendButton.click();
+
+    return waitForAnswer(page, { responsesBefore, request }, VIDEO_ANSWER_TIMEOUT);
+}
+
 /**
  * Returns the text of the last Gemini answer in the chat (waits if it is still being generated).
  * Used after the user refined the translation in the chat manually.
@@ -87,9 +126,13 @@ const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
  * With `responsesBefore`, waits for a new answer; after a reload (the count of loaded turns may
  * change) the answer is recognized by the last user message matching `request`.
  */
-async function waitForAnswer(page: Page, expected: { responsesBefore?: number; request?: string }): Promise<string> {
+async function waitForAnswer(
+    page: Page,
+    expected: { responsesBefore?: number; request?: string },
+    timeout = GENERATION_TIMEOUT,
+): Promise<string> {
     const stop = page.getByRole('button', { name: STOP_BUTTON });
-    const deadline = Date.now() + GENERATION_TIMEOUT;
+    const deadline = Date.now() + timeout;
     let reloaded = 0;
     let lastState = '';
     let lastProgress = Date.now();
