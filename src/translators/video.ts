@@ -66,13 +66,34 @@ function usableSrt(answer: string, duration: number): string | null {
     return lastEnd >= duration - 3 ? srt : null;
 }
 
+/**
+ * Finds an external tool. relay runs with a minimal PATH (no Homebrew), so the usual install
+ * locations are checked too. An env variable (e.g. HANDBRAKE_CLI) overrides the lookup.
+ */
+function findTool(name: string, envVar: string): string {
+    if (process.env[envVar]) return process.env[envVar]!;
+    const dirs = [...(process.env.PATH ?? '').split(path.delimiter), '/opt/homebrew/bin', '/usr/local/bin'];
+    for (const dir of dirs) {
+        const file = path.join(dir, name);
+        if (dir && fs.existsSync(file)) return file;
+    }
+    return name; // let execFile fail with a clear ENOENT
+}
+
 /** Duration of the media file in seconds (ffprobe). */
-function mediaDuration(file: string): Promise<number> {
+export function mediaDuration(file: string): Promise<number> {
+    const exe = findTool('ffprobe', 'FFPROBE');
     return new Promise((resolve, reject) => {
-        execFile('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], (error, stdout) => {
+        execFile(exe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], (error, stdout, stderr) => {
             const value = Number(stdout.trim());
-            if (error || !Number.isFinite(value)) reject(new Error('не удалось узнать длительность видео (ffprobe)'));
-            else resolve(value);
+            if (error || !Number.isFinite(value)) {
+                const reason = (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+                    ? `${exe} не найден (задайте FFPROBE в .env)`
+                    : stderr.split('\n')[0] || 'пустой ответ';
+                reject(new Error(`не удалось узнать длительность видео: ${reason}`));
+            } else {
+                resolve(value);
+            }
         });
     });
 }
@@ -103,10 +124,10 @@ export async function translateVideoSubtitles(videoPath: string, geminiUrl: stri
 
 /**
  * Burns the .srt into the video with HandBrakeCLI (the command: -i <video> -o <out> --srt-file <srt> --srt-codeset UTF-8 --srt-burn).
- * The binary name can be overridden with HANDBRAKE_CLI in .env.
+ * The binary can be overridden with HANDBRAKE_CLI in .env.
  */
 export function burnSubtitles(videoPath: string, srtPath: string, outPath: string): Promise<void> {
-    const exe = process.env.HANDBRAKE_CLI || 'HandBrakeCLI';
+    const exe = findTool('HandBrakeCLI', 'HANDBRAKE_CLI');
     const args = ['-i', videoPath, '-o', outPath, '--srt-file', srtPath, '--srt-codeset', 'UTF-8', '--srt-burn'];
     return new Promise((resolve, reject) => {
         execFile(exe, args, { maxBuffer: 64 * 1024 * 1024 }, (error, _stdout, stderr) => {
