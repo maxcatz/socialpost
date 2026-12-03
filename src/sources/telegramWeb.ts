@@ -166,11 +166,17 @@ export async function getLatestPostId(channel: string): Promise<number> {
  * Downloads photos/videos of the post into dir. Returns relative paths of saved files.
  * Videos that are too big for the web preview are reported and skipped.
  */
-export async function downloadPostMedia(post: SourcePost, dir: string, log: (message: string) => void = console.log): Promise<string[]> {
+export async function downloadPostMedia(
+    post: SourcePost,
+    dir: string,
+    log: (message: string) => void = console.log,
+    signal?: AbortSignal, // set when the post is skipped: nothing new is started, the HTTP download is cancelled
+): Promise<string[]> {
     fs.mkdirSync(dir, { recursive: true });
     const files: string[] = [];
 
     for (const [index, item] of post.media.entries()) {
+        if (signal?.aborted) break;
         if (!item.url) {
             // Too big for the web preview: take it through the Telegram account (see telegramApi.ts)
             const filePath = path.join(dir, `${post.channel}_${item.messageId ?? post.id}${post.media.length > 1 ? `_${index + 1}` : ''}.mp4`);
@@ -183,13 +189,13 @@ export async function downloadPostMedia(post: SourcePost, dir: string, log: (mes
                         continue;
                     }
                 } catch (error: any) {
-                    log(`⚠️ Через Telegram API не удалось скачать видео (${error.message.split('\n')[0]}).`);
+                    if (!signal?.aborted) log(`⚠️ Через Telegram API не удалось скачать видео (${error.message.split('\n')[0]}).`);
                 }
             }
             log(`⚠️ Видео не скачано — скачайте его вручную: ${post.url}`);
             continue;
         }
-        const res = await fetch(item.url, { headers: { 'User-Agent': USER_AGENT } });
+        const res = await fetch(item.url, { headers: { 'User-Agent': USER_AGENT }, signal });
         if (!res.ok) {
             log(`⚠️ Не удалось скачать ${item.type} (HTTP ${res.status}): ${post.url}`);
             continue;

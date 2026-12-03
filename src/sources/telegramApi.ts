@@ -76,16 +76,22 @@ export async function loginWithQr(): Promise<void> {
 
 /**
  * Downloads the video of one message of a public channel into filePath. Returns false if it is not a video.
+ * The connection is closed afterwards: relay waits for Gemini for minutes between downloads, and an idle
+ * connection makes gramjs print "Error: TIMEOUT" from its update loop. Next download reconnects.
  */
 export async function downloadVideoByMessage(channel: string, messageId: number, filePath: string): Promise<boolean> {
-    const c = await connect();
-    const [message] = await c.getMessages(channel, { ids: [messageId] });
-    if (!(message instanceof Api.Message) || !message.video) return false;
+    try {
+        const c = await connect();
+        const [message] = await c.getMessages(channel, { ids: [messageId] });
+        if (!(message instanceof Api.Message) || !message.video) return false;
 
-    const buffer = await c.downloadMedia(message, {});
-    if (!buffer || typeof buffer === 'string') return false;
-    fs.writeFileSync(filePath, buffer);
-    return true;
+        const buffer = await c.downloadMedia(message, {});
+        if (!buffer || typeof buffer === 'string') return false;
+        fs.writeFileSync(filePath, buffer);
+        return true;
+    } finally {
+        await disconnectTelegram();
+    }
 }
 
 /**

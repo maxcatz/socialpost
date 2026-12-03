@@ -324,9 +324,10 @@ async function processPost(post: SourcePost, relay: RelayConfig, accounts: Accou
     // Media downloads in the background while the post is translated (a big video can take minutes).
     // Its messages are collected and printed afterwards, so they do not break the prompts.
     const downloadLog: string[] = [];
+    const skipDownloads = new AbortController();
     let downloadDone = !mediaCount;
     const filesPromise: Promise<string[]> = mediaCount
-        ? downloadPostMedia(post, DRAFTS_DIR, (m) => downloadLog.push(m))
+        ? downloadPostMedia(post, DRAFTS_DIR, (m) => downloadLog.push(m), skipDownloads.signal)
             .catch((error: any) => {
                 downloadLog.push(`⚠️ Не удалось скачать медиа: ${error.message.split('\n')[0]}`);
                 return [];
@@ -344,7 +345,12 @@ async function processPost(post: SourcePost, relay: RelayConfig, accounts: Accou
                 { name: '🚀 Publish the media without text', value: '' },
             ],
         });
-    if (text === null) return 'done';
+    if (text === null) {
+        // Skipped during the review: stop the background media download (HTTP and Telegram API)
+        skipDownloads.abort();
+        await disconnectTelegram();
+        return 'done';
+    }
 
     if (!downloadDone) console.log('⏳ Жду окончания скачивания медиа...');
     const files = await filesPromise;
