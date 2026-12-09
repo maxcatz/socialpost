@@ -83,18 +83,17 @@ export class WhatsAppPublisher {
         console.log('✅ Текст вставлен.');
         if (!media) return;
 
+        // Long text: the caption is cut at CAPTION_LIMIT, but the text left in the message box stays
+        // and the media attaches to the same message (checked by hand). So the text is not sent
+        // first: the media is attached right after it.
         if (!isImage) {
-            console.log(`ℹ️ Текст длиннее ${CAPTION_LIMIT} символов — видео будет отдельным сообщением.`);
-            await input({ message: 'Отправьте текст в WhatsApp, затем нажмите Enter здесь — прикреплю видео...' });
             await WhatsAppPublisher.attachVideo(page, post, '');
-            console.log('✅ Видео открыто в WhatsApp. Проверьте и нажмите «Отправить».');
+            console.log(`✅ Видео открыто в WhatsApp с текстом (${post.content.length} симв.) в сообщении. Проверьте и нажмите «Отправить».`);
             return;
         }
 
-        console.log(`ℹ️ Текст длиннее ${CAPTION_LIMIT} символов — картинка будет отдельным сообщением.`);
-        await input({ message: 'Отправьте текст в WhatsApp, затем нажмите Enter здесь — вставлю картинку...' });
         await WhatsAppPublisher.pasteImage(page, post);
-        console.log('✅ Картинка открыта в WhatsApp. Проверьте и нажмите «Отправить».');
+        console.log(`✅ Картинка открыта в WhatsApp с текстом (${post.content.length} симв.) в сообщении. Проверьте и нажмите «Отправить».`);
     }
 
     /**
