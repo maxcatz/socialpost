@@ -26,11 +26,13 @@ export async function selectAccounts(accounts: AccountsConfig): Promise<Selected
         });
     };
 
-    addChoices('telegram', accounts.telegram);
-    addChoices('facebook', accounts.facebook);
+    // Semi-automatic publishers first; Telegram and Facebook (fully automatic) last.
+    // The order here is also the publishing order.
     addChoices('groups', accounts.groups, 'FB Group');
     addChoices('youtube', accounts.youtube);
     addChoices('whatsapp', accounts.whatsapp);
+    addChoices('telegram', accounts.telegram);
+    addChoices('facebook', accounts.facebook);
 
     if (promptChoices.length === 0) throw new Error('No accounts found in accounts.json!');
 
