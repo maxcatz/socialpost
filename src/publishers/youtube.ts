@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import clipboardy from 'clipboardy';
 import { input } from '@inquirer/prompts';
 import { google } from 'googleapis';
-import { Page } from 'playwright-core';
+import { Frame, Page } from 'playwright-core';
 import { connectChrome } from '../browser.js';
 import { copyImageToClipboard, revealFileInFinder } from '../utils.js';
 import { PostData, PublishResult, YouTubeConfig } from '../types.js';
@@ -18,13 +18,15 @@ const IMAGE_PICKER = 'ytd-backstage-multi-image-select-renderer';
 const SELECT_FILE_LINK = /select from your computer|выберите на компьютере|выбрать на компьютере|בחירה מהמחשב/i;
 const CONSENT_BUTTON = /Accept all|Принять все|קבל הכל|אשר הכל/i;
 const SIGN_IN_LINK = /Sign in|Войти|כניסה/i;
+// "Add an existing YouTube video" in the composer (two copies: collapsed and expanded composer, use the visible one)
+const VIDEO_LINK_BUTTON = '#video-link-button';
 
 export class YouTubePublisher {
   @RunSafe('YouTube')
   static async publish(post: PostData, filePath: string, account: YouTubeConfig): Promise<PublishResult> {
 
-    let uploadedVideoUrl: string | undefined;
-    let finalPostData = {...post};
+    let uploadedVideo: { url: string; title: string } | undefined;
+    const finalPostData = {...post};
 
     console.log(`\n▶ Preparing YouTube for: [${account.name}]...`);
 
@@ -32,15 +34,12 @@ export class YouTubePublisher {
     if (post.media && post.mimeType?.startsWith('video/') && fs.existsSync(post.media)) {
       console.log(`🎥 Video detected: ${post.media}. Starting upload...`);
       try {
-        uploadedVideoUrl = await this.uploadVideoViaApi(post.media, post.title, post.content);
+        uploadedVideo = await this.uploadVideoViaApi(post.media, post.title, post.content);
 
         console.log('\n=========================================');
         console.log(`✅ Video uploaded successfully!`);
-        console.log(`🔗 Video URL: ${uploadedVideoUrl}`);
+        console.log(`🔗 Video URL: ${uploadedVideo.url}`);
         console.log('=========================================\n');
-
-        // The video link goes into the post text (YouTube shows it as a video card)
-        finalPostData.content = `${post.content}\n\nWatch the video: ${uploadedVideoUrl}`;
       } catch (error: any) {
         console.warn(`⚠️ Не удалось загрузить видео через API (${error.message}). Публикую пост без видео.`);
       }
@@ -57,7 +56,7 @@ export class YouTubePublisher {
     }
 
     try {
-      await this.fillComposer(page, finalPostData, account, Boolean(uploadedVideoUrl));
+      await this.fillComposer(page, finalPostData, account, uploadedVideo);
     } catch (error: any) {
       console.warn(`⚠️ Не удалось подготовить пост автоматически: ${error.message}`);
       console.warn('   Текст скопирован в буфер обмена, доделайте вручную в открытой вкладке.');
@@ -75,7 +74,7 @@ export class YouTubePublisher {
     return { platform: 'YouTube', name: account.name, url };
   }
 
-  private static async fillComposer(page: Page, post: PostData, account: YouTubeConfig, videoAlreadyLinked: boolean): Promise<void> {
+  private static async fillComposer(page: Page, post: PostData, account: YouTubeConfig, video?: { url: string; title: string }): Promise<void> {
     const postsUrl = `https://www.youtube.com/${account.channelHandle}/posts`;
     await page.goto(postsUrl, { waitUntil: 'domcontentloaded' });
     await page.bringToFront();
@@ -122,11 +121,18 @@ export class YouTubePublisher {
     }
     console.log('✅ Текст вставлен.');
 
-    // 3. Media: images are attached; a video is already in the text as a link
+    // 3. Media: images are attached; a video uploaded via API is attached as an existing YouTube video
     if (!post.media) return;
     if (post.mimeType?.startsWith('video/')) {
-      if (videoAlreadyLinked) {
-        console.log('ℹ️ Видео загружено через API, ссылка на него уже в тексте поста.');
+      if (video) {
+        try {
+          await this.attachVideoLink(page, video);
+          console.log('✅ Видео прикреплено к посту.');
+        } catch (error: any) {
+          console.warn(`⚠️ Не удалось прикрепить видео (${error.message.split('\n')[0]}).`);
+          console.warn('   Ссылка на видео в буфере обмена: вставьте её через «Add an existing YouTube video».');
+          clipboardy.writeSync(video.url);
+        }
       } else {
         console.warn('⚠️ Видео нельзя прикрепить к посту файлом — показываю файл в Finder.');
         await revealFileInFinder(post.media);
@@ -140,6 +146,51 @@ export class YouTubePublisher {
       console.warn(`⚠️ Не удалось прикрепить картинку (${error.message}).`);
       await offerMediaInClipboard(post, '📋 Кликните в поле поста и нажмите Enter здесь — скопирую картинку в буфер (затем Cmd+V):');
     }
+  }
+
+  /**
+   * Attaches an uploaded video to the post with "Add an existing YouTube video": paste the URL, select the
+   * result, press "Insert". The video card appears in the composer. Does not press "Post".
+   */
+  private static async attachVideoLink(page: Page, video: { url: string; title: string }): Promise<void> {
+    await page.locator(VIDEO_LINK_BUTTON).locator('visible=true').first().click({ timeout: 5_000 });
+
+    const picker = await this.waitForPicker(page);
+    const search = picker.getByRole('combobox').first();
+    // A new upload is searchable only after YouTube has processed it: retry the search for a few minutes
+    const deadline = Date.now() + 5 * 60_000;
+    let result = picker.getByText(video.title, { exact: true }).first();
+    while (!(await result.isVisible().catch(() => false))) {
+      if (Date.now() > deadline) throw new Error('видео не найдено в окне выбора (возможно, ещё обрабатывается)');
+      await search.click({ timeout: 5_000 });
+      await search.fill('');
+      await page.keyboard.insertText(video.url);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(15_000);
+    }
+    await result.click({ timeout: 5_000 });
+
+    await picker.getByRole('button', { name: /^(Insert|Вставить)/i }).first().click({ timeout: 5_000 });
+    await page.waitForFunction(
+      (title: string) => {
+        const composer = document.querySelector('ytd-backstage-post-dialog-renderer');
+        return Boolean(composer && composer.textContent?.includes(title));
+      },
+      video.title,
+      { timeout: 15_000 },
+    ).catch(() => {
+      throw new Error('карточка видео не появилась в редакторе поста');
+    });
+  }
+
+  private static async waitForPicker(page: Page): Promise<Frame> {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const picker = page.frames().find(f => f.url().includes('docs.google.com/picker'));
+      if (picker) return picker;
+      await page.waitForTimeout(500);
+    }
+    throw new Error('окно выбора видео не открылось');
   }
 
   /**
@@ -214,7 +265,7 @@ export class YouTubePublisher {
    * Uploads a video file to YouTube via the Data API v3.
    * Throws an error if upload fails or credentials are missing.
    */
-  private static async uploadVideoViaApi(videoPath: string, title: string | undefined, description: string): Promise<string> {
+  private static async uploadVideoViaApi(videoPath: string, title: string | undefined, description: string): Promise<{ url: string; title: string }> {
     const clientId = process.env.YT_CLIENT_ID;
     const clientSecret = process.env.YT_CLIENT_SECRET;
     const refreshToken = process.env.YT_REFRESH_TOKEN;
@@ -271,7 +322,7 @@ export class YouTubePublisher {
       throw new Error('YouTube API did not return a video ID.');
     }
 
-    return `https://youtu.be/${res.data.id}`;
+    return { url: `https://youtu.be/${res.data.id}`, title: safeTitle };
   }
 }
 
