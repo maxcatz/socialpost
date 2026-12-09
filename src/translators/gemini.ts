@@ -149,6 +149,11 @@ async function waitForAnswer(
         return probe > 0 && shown.slice(0, probe) === sent.slice(0, probe);
     };
 
+    // The stop button can disappear for a moment between parts of the stream, and the text can still grow
+    // after that. So an answer counts as finished only when it stays the same on two checks in a row.
+    let settledText = '';
+    let settledChecks = 0;
+
     while (Date.now() < deadline) {
         const generating = await stop.first().isVisible().catch(() => false);
         const ours = await isOurAnswer().catch(() => false);
@@ -156,7 +161,13 @@ async function waitForAnswer(
         if (ours) {
             const answer = page.locator(RESPONSE).last().locator(RESPONSE_TEXT).first();
             if (await answer.count()) text = (await answer.innerText().catch(() => '')).trim();
-            if (text && !generating) return text;
+            if (text && !generating) {
+                settledChecks = text === settledText ? settledChecks + 1 : 1;
+                settledText = text;
+                if (settledChecks >= 2) return text;
+            } else {
+                settledChecks = 0;
+            }
         }
 
         const state = `${ours}|${generating}|${text.length}`;
