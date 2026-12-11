@@ -158,15 +158,20 @@ export class YouTubePublisher {
     const picker = await this.waitForPicker(page);
     const search = picker.getByRole('combobox').first();
     // A new upload is searchable only after YouTube has processed it: retry the search for a few minutes
+    // The search is repeated every 5 s, but the result is checked every 500 ms so it is picked up as soon as it appears
     const deadline = Date.now() + 5 * 60_000;
     let result = picker.getByText(video.title, { exact: true }).first();
+    let nextSearchAt = 0;
     while (!(await result.isVisible().catch(() => false))) {
       if (Date.now() > deadline) throw new Error('видео не найдено в окне выбора (возможно, ещё обрабатывается)');
-      await search.click({ timeout: 5_000 });
-      await search.fill('');
-      await page.keyboard.insertText(video.url);
-      await page.keyboard.press('Enter');
-      await page.waitForTimeout(15_000);
+      if (Date.now() >= nextSearchAt) {
+        await search.click({ timeout: 5_000 });
+        await search.fill('');
+        await page.keyboard.insertText(video.url);
+        await page.keyboard.press('Enter');
+        nextSearchAt = Date.now() + 5_000;
+      }
+      await page.waitForTimeout(500);
     }
     await result.click({ timeout: 5_000 });
 
