@@ -61,19 +61,23 @@ export function extractSrt(answer: string): string {
     return cues.join('\n\n') + '\n';
 }
 
-/** Returns the .srt text if the answer has subtitles covering the whole video, otherwise null. */
-function usableSrt(answer: string, duration: number): string | null {
+// The speech often ends before the file does (trailing silence, music). A cut-off answer from Gemini
+// usually misses minutes, not seconds, so a short gap at the end is accepted.
+const END_TOLERANCE = 10;
+
+/** Returns the .srt text if the answer has subtitles covering the whole video, otherwise null. Exported for tests. */
+export function usableSrt(answer: string, duration: number): string | null {
     let srt: string;
     try {
         srt = extractSrt(answer);
     } catch {
         return null; // no subtitles in the answer (e.g. "couldn't open the file")
     }
-    // Gemini sometimes stops early: the last cue must reach the end of the video
+    // Gemini sometimes stops early: the last cue must reach (almost) the end of the video
     const ends = [...srt.matchAll(/-->\s*(\d{2}):(\d{2}):(\d{2}),(\d{3})/g)];
     const last = ends.at(-1);
     const lastEnd = last ? Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3]) + Number(last[4]) / 1000 : 0;
-    return lastEnd >= duration - 3 ? srt : null;
+    return lastEnd >= duration - END_TOLERANCE ? srt : null;
 }
 
 /**
